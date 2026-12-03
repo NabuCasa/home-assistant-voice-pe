@@ -14,13 +14,8 @@
 #      (Autograph never builds factory images — only the app is signed);
 #   5. extracts the app back out of the factory image and re-verifies it; and
 #   6. publishes the verified artifacts to the serving layer
-#      (firmware.nabucasa.com): permanent versioned paths plus the selected
-#      channel's mutable pointer manifest.
-#
-# Channels: staging builds always land on manifest-staging.json. Prod builds
-# go to manifest-beta.json (the device's "Beta firmware" switch) or
-# manifest.json; promotion to production is a second dispatch of the same
-# version with channel=production.
+#      (firmware.nabucasa.com): permanent versioned paths only. The
+#      channel pointer manifests are written by Autograph on release.
 #
 # Never combine a signed app with boot components from a different build:
 # environment, version, commit, and boot_run_id must all refer to the same
@@ -44,14 +39,6 @@ on:
         options:
           - staging
           - prod
-      channel:
-        description: "Prod channel pointer to update (ignored for staging)"
-        required: true
-        type: choice
-        default: beta
-        options:
-          - beta
-          - production
       version:
         description: "Release version — the <version> path segment in the buckets (staging: e.g. 2026.09.17.8; prod: the release tag, e.g. 2026.9.0)"
         required: true
@@ -70,7 +57,7 @@ permissions:
   id-token: write
   actions: read
 
-# Serializes channel-manifest promotions.
+# Serializes publishes.
 concurrency:
   group: publish
   cancel-in-progress: false
@@ -80,7 +67,6 @@ env:
   PROJECT_NAME: Nabu Casa.Home Assistant Voice PE
   CHIP: esp32s3
   FW_ENV: ${{ github.event.inputs.environment }}
-  CHANNEL: ${{ github.event.inputs.channel }}
   # Environment-routed values from repo-level Actions variables
   # (FW_STAGING_* / FW_PROD_*). Deliberately NOT GitHub Environments:
   # attaching `environment:` to a job changes the OIDC token's subject claim
@@ -286,12 +272,11 @@ jobs:
 
       # Layout: versioned artifacts are permanent (<prefix>/<version>/...)
       # and carry their own <version>/manifest.json (paths relative to it) so
-      # the Autograph release index can list any version (HDW-894); each
-      # channel is a mutable pointer manifest beside them (production ->
-      # manifest.json, beta -> manifest-beta.json, staging ->
-      # manifest-staging.json). Promotion/rollback = rewriting the pointer;
-      # binaries never move.
-      - name: Publish artifacts and channel manifest to S3
+      # the Autograph release index can list any version (HDW-894). The
+      # channel pointer manifests beside them (<prefix>/manifest*.json)
+      # belong to Autograph, which moves them on release; never write them
+      # here.
+      - name: Publish artifacts to S3
         shell: bash
         env:
           VERSION: ${{ github.event.inputs.version }}
@@ -306,15 +291,9 @@ jobs:
           export OTA_SHA256="$(sha256sum "$out/firmware.signed.ota.bin" | cut -d' ' -f1)"
           export FACTORY_MD5="$(md5sum "$out/firmware.signed.factory.bin" | cut -d' ' -f1)"
           export FACTORY_SHA256="$(sha256sum "$out/firmware.signed.factory.bin" | cut -d' ' -f1)"
-          # Same document twice: the channel pointer references <version>/...,
-          # the per-version manifest sits beside the binaries and references
-          # them directly.
-          for target in channel:"${VERSION}/" version:""; do
-          PATH_PREFIX="${target#*:}" \
-          python3 - > "$out/${target%%:*}-manifest.json" <<'PY'
+          python3 - > "$out/version-manifest.json" <<'PY'
           import json, os
           v = os.environ["VERSION"]
-          p = os.environ["PATH_PREFIX"]
           print(json.dumps({
               "name": os.environ["PROJECT_NAME"],
               "version": v,
@@ -323,13 +302,13 @@ jobs:
               "builds": [{
                   "chipFamily": "ESP32-S3",
                   "ota": {
-                      "path": f"{p}firmware-esp32s3.ota.bin",
+                      "path": "firmware-esp32s3.ota.bin",
                       "md5": os.environ["OTA_MD5"],
                       "sha256": os.environ["OTA_SHA256"],
                       "release_url": f"https://github.com/NabuCasa/home-assistant-voice-pe/commit/{os.environ['COMMIT']}",
                   },
                   "parts": [{
-                      "path": f"{p}firmware-esp32s3.factory.bin",
+                      "path": "firmware-esp32s3.factory.bin",
                       "offset": 0,
                       "md5": os.environ["FACTORY_MD5"],
                       "sha256": os.environ["FACTORY_SHA256"],
@@ -337,25 +316,12 @@ jobs:
               }],
           }, indent=2))
           PY
-          done
 
           echo "Uploading ${TARGET} ${VERSION} artifacts"
           aws s3 cp "$out/firmware.signed.ota.bin" "$dest/${VERSION}/firmware-esp32s3.ota.bin"
           aws s3 cp "$out/firmware.signed.factory.bin" "$dest/${VERSION}/firmware-esp32s3.factory.bin"
           aws s3 cp "$out/version-manifest.json" "$dest/${VERSION}/manifest.json" \
             --content-type application/json
-
-          if [ "${FW_ENV}" != "prod" ]; then
-            channel_manifest="manifest-staging.json"
-          elif [ "${CHANNEL}" = "production" ]; then
-            channel_manifest="manifest.json"
-          else
-            channel_manifest="manifest-beta.json"
-          fi
-          echo "Promoting ${channel_manifest} -> ${VERSION}"
-          aws s3 cp "$out/channel-manifest.json" "$dest/${channel_manifest}" \
-            --content-type application/json --cache-control no-cache
-          echo "channel_manifest=${channel_manifest}" >> "$GITHUB_ENV"
 
       - name: Publish summary
         env:
@@ -366,5 +332,4 @@ jobs:
             echo "## Signed firmware published (${FW_ENV})"
             echo ""
             echo "- \`${TARGET}\` ${VERSION} (${COMMIT}) — dual signatures verified, factory image assembled, published to https://firmware.nabucasa.com/home-assistant-voice-pe/${VERSION}/"
-            echo "- channel pointer updated: \`${channel_manifest}\`"
           } >> "$GITHUB_STEP_SUMMARY"
