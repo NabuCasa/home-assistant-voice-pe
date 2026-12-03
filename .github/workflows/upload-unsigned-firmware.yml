@@ -355,7 +355,6 @@ jobs:
             echo "- commit: \`${GITHUB_SHA}\`"
             echo "- boot_run_id: \`${GITHUB_RUN_ID}\`"
             if [ "${FW_ENV}" = "prod" ]; then
-              echo "- channel: \`beta\` first, then \`production\` to promote"
               echo "- dispatched on the release tag: \`--ref ${GITHUB_REF_NAME}\` (prod WIF only mints tokens for tags)"
             else
               echo "- dispatched on \`--ref dev\`"
