@@ -17,7 +17,7 @@ concurrency:
 
 env:
   CONFIG: home-assistant-voice.factory.yaml
-  ESPHOME_VERSION: 2026.12.1
+  ESPHOME_VERSION: 2026.12.3
 
 jobs:
   build:
